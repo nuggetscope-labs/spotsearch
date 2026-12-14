@@ -1,4 +1,4 @@
-SpotSearch 2.2 - fast search for Windows
+SpotSearch 2.2.1 - fast search for Windows
 =========================================
 
 Press  Alt + Space  anywhere, type, press Enter.

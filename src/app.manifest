@@ -1,6 +1,6 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
-  <assemblyIdentity version="2.2.0.0" processorArchitecture="amd64" name="SpotSearch.App" type="win32"/>
+  <assemblyIdentity version="2.2.1.0" processorArchitecture="amd64" name="SpotSearch.App" type="win32"/>
   <description>SpotSearch</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>

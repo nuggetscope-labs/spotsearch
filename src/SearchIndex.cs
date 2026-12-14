@@ -1067,10 +1067,18 @@ namespace SpotSearch
             {
                 int boost = _usage != null ? _usage.GetBoost(r.Item.FullPath) : 0;
                 r.Score += boost;
-                // Copies of phone files (Phone Link) come after the same things on this PC, unless opened often or pinned.
-                if (boost < 40 && IsPhonePath(r.Item.FullPath)) r.Score -= 100;
+                // Copies of phone files (Phone Link) and duplicates set aside for review come after the
+                // originals on this PC, unless opened often or pinned.
+                if (boost < 40 && (IsPhonePath(r.Item.FullPath) || IsDuplicateCopyPath(r.Item.FullPath))) r.Score -= 100;
             }
             return all;
+        }
+
+        /// <summary>Folders where tidy-up tools park duplicate copies (Disk Space Radar, SpotSearch's old organizer).</summary>
+        public static bool IsDuplicateCopyPath(string fullPath)
+        {
+            return fullPath != null && (fullPath.IndexOf(@"\_Duplicates_Review\", StringComparison.OrdinalIgnoreCase) >= 0
+                || fullPath.IndexOf(@"\_Duplicates\", StringComparison.OrdinalIgnoreCase) >= 0);
         }
 
         /// <summary>Files Windows mirrors from a phone through Phone Link: ...\CrossDevice\&lt;phone&gt;\...</summary>

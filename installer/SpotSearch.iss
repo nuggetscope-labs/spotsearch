@@ -2,7 +2,7 @@
 ; Installs for the current user only: no administrator rights, nothing written outside the user profile.
 
 #define AppName "SpotSearch"
-#define AppVersion "2.2.0"
+#define AppVersion "2.2.1"
 #define AppPublisher "SpotSearch contributors"
 #define AppExe "SpotSearch.exe"
 #define SrcDir "..\build\app"
@@ -13,7 +13,7 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
-VersionInfoVersion=2.2.0.0
+VersionInfoVersion=2.2.1.0
 VersionInfoCompany={#AppPublisher}
 VersionInfoDescription={#AppName} Setup
 VersionInfoProductName={#AppName}

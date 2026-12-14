@@ -86,6 +86,8 @@ namespace SpotSearch
         private CheckBox _chkPhone;
         private Border _listFade;
         private Grid _imgHost;
+        private DispatcherTimer _trimTimer;
+        private bool _resultsReleased;
 
         private bool _allowClose;
         private bool _contextMenuOpen;
@@ -128,6 +130,12 @@ namespace SpotSearch
 
             _index.StatusChanged += msg => Dispatcher.BeginInvoke(new Action(() => { if (_statusText != null) _statusText.Text = msg; }));
 
+            // Most of the time the window is hidden. A few seconds after it hides, let go of the result rows,
+            // icons and preview pictures and give the memory back to Windows; reopening rebuilds them in a moment.
+            _trimTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+            _trimTimer.Tick += (s, e) => { _trimTimer.Stop(); if (!IsVisible) Log.Guard("free memory", ReleaseWhileHidden); };
+            IsVisibleChanged += (s, e) => { if (!IsVisible) { _trimTimer.Stop(); _trimTimer.Start(); } };
+
             Closing += (s, e) => { if (!_allowClose) { e.Cancel = true; Hide(); } };
             Deactivated += (s, e) =>
             {
@@ -150,10 +158,37 @@ namespace SpotSearch
             Close();
         }
 
+        private void ReleaseWhileHidden()
+        {
+            if (_resultsList.Items.Count == 0 && _iconCache.Count == 0 && !_resultsReleased) return;
+            _resultsList.Items.Clear();
+            _previewImage.Source = null;
+            _previewPane.Visibility = Visibility.Hidden;
+            _iconCache.Clear();
+            _resultsReleased = true;
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            if ((DateTime.UtcNow - _lastMemoryLog).TotalMinutes >= 60)
+            {
+                _lastMemoryLog = DateTime.UtcNow;
+                Log.Info(string.Format("memory {0:N0} MB (window hidden, results released)", Process.GetCurrentProcess().PrivateMemorySize64 / 1048576));
+            }
+        }
+
+        private DateTime _lastMemoryLog = DateTime.MinValue;
+
         public void ShowAndFocus(int tabIndex)
         {
+            _trimTimer.Stop();
             PositionNearTopCenter();
             SwitchTab(tabIndex);
+            if (_resultsReleased && tabIndex == 0)
+            {
+                _resultsReleased = false;
+                RunSearch();   // bring back the results for the text still in the box
+            }
             if (!IsVisible) Show();
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             Activate();
@@ -792,6 +827,8 @@ namespace SpotSearch
                     line.Children.Add(Pill("Phone", Theme.Accent));
                     sub = phoneSub;
                 }
+                else if (!item.IsVirtual && SearchIndex.IsDuplicateCopyPath(item.FullPath))
+                    line.Children.Add(Pill("Duplicate", Theme.Amber));
                 var subT = T(sub, 11.5, Theme.TextMuted, FontWeights.Normal);
                 subT.TextTrimming = TextTrimming.CharacterEllipsis;
                 if (!item.IsVirtual) FitPathText(subT, sub);
@@ -916,7 +953,7 @@ namespace SpotSearch
             // Pictures and videos get a big preview; everything else a modest icon, so the details get the room.
             bool bigPicture = !cloudOnly && (item.Kind == ItemKind.Image || item.Kind == ItemKind.Video || item.Kind == ItemKind.Pdf);
             // A thumbnail of an online-only file would download it, so show its icon instead.
-            if (HasShellImage(item)) thumb = GetShellImage(item.FullPath, bigPicture ? 256 : 96, bigPicture ? NativeMethods.SIIGBF.BiggerSizeOk : NativeMethods.SIIGBF.IconOnly);
+            if (HasShellImage(item)) thumb = bigPicture ? GetPreviewPicture(item) : GetShellImage(item.FullPath, 96, NativeMethods.SIIGBF.IconOnly);
             _imgHost.Height = bigPicture && thumb != null ? 150 : 72;
             _imgHost.Margin = new Thickness(0, 2, 0, 12);
             _previewImage.MaxHeight = bigPicture ? 150 : 64;
@@ -972,7 +1009,8 @@ namespace SpotSearch
                         string t = item.LaunchTarget.Substring(item.LaunchTarget.LastIndexOf('\\') + 1);
                         family = t.Substring(0, t.IndexOf('!'));
                         int us = family.LastIndexOf('_');
-                        AddInfo("Package", us > 0 ? family.Substring(0, us) : family);
+                        string pkg = us > 0 ? family.Substring(0, us) : family;
+                        AddInfo("Package", pkg, false);
                     }
                     AddUsageInfo(item);
                     AddAction("Open", true, () => ActivateResult(r, false));
@@ -1086,12 +1124,19 @@ namespace SpotSearch
 
         private void AddInfo(string label, string value)
         {
+            AddInfo(label, value, true);
+        }
+
+        /// <param name="wrap">false for one long word (a package name): cut with "…" instead of breaking mid-word.</param>
+        private void AddInfo(string label, string value, bool wrap)
+        {
             var g = new Grid { Margin = new Thickness(0, 0, 0, 8) };
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(72) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var l = new TextBlock { Text = label, FontSize = 12, Foreground = Theme.TextFaint };
             g.Children.Add(l);
-            var v = new TextBlock { Text = value, FontSize = 12, Foreground = Theme.Text, TextWrapping = TextWrapping.Wrap };
+            var v = new TextBlock { Text = value, FontSize = 12, Foreground = Theme.Text, TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap };
+            if (!wrap) { v.TextTrimming = TextTrimming.CharacterEllipsis; v.ToolTip = value; }
             Grid.SetColumn(v, 1);
             g.Children.Add(v);
             _previewInfo.Children.Add(g);
@@ -1104,6 +1149,59 @@ namespace SpotSearch
             b.HorizontalAlignment = HorizontalAlignment.Stretch;
             b.Click += (s, e) => act();
             _previewActions.Children.Add(b);
+        }
+
+        private static readonly HashSet<string> SelfDecodedPictures = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { ".png", ".jpg", ".jpeg", ".jfif", ".bmp", ".gif", ".tif", ".tiff", ".ico" };
+
+        /// <summary>
+        /// A big preview without loading other programs' thumbnail plugins into SpotSearch (some bring
+        /// 100+ MB of image libraries that never unload): common pictures are decoded here, and for
+        /// videos, PDFs and other types only a thumbnail Windows already has in its cache is used.
+        /// </summary>
+        private static BitmapSource GetPreviewPicture(IndexedItem item)
+        {
+            string path = item.FullPath;
+            if (item.Kind == ItemKind.Image && SelfDecodedPictures.Contains(item.Extension ?? string.Empty) && item.SizeBytes < 60L * 1024 * 1024)
+            {
+                try
+                {
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        // Phone photos are often stored sideways with an EXIF note saying how to turn them.
+                        int angle = 0;
+                        try
+                        {
+                            var frame = BitmapFrame.Create(fs, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+                            var meta = frame.Metadata as BitmapMetadata;
+                            object o = meta != null && meta.ContainsQuery("/app1/ifd/{ushort=274}") ? meta.GetQuery("/app1/ifd/{ushort=274}") : null;
+                            if (o is ushort)
+                            {
+                                ushort orient = (ushort)o;
+                                angle = orient == 3 ? 180 : orient == 6 ? 90 : orient == 8 ? 270 : 0;
+                            }
+                        }
+                        catch { }
+                        fs.Position = 0;
+
+                        var bi = new BitmapImage();
+                        bi.BeginInit();
+                        bi.StreamSource = fs;
+                        bi.DecodePixelWidth = 300;
+                        bi.CacheOption = BitmapCacheOption.OnLoad;            // read now, don't keep the file open
+                        bi.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+                        bi.EndInit();
+                        bi.Freeze();
+                        if (angle == 0) return bi;
+                        var turned = new TransformedBitmap(bi, new RotateTransform(angle));
+                        turned.Freeze();
+                        return turned;
+                    }
+                }
+                catch { }
+            }
+            return GetShellImage(path, 256, NativeMethods.SIIGBF.BiggerSizeOk | NativeMethods.SIIGBF.InCacheOnly)
+                ?? GetShellImage(path, 96, NativeMethods.SIIGBF.IconOnly);
         }
 
         private static BitmapSource GetShellImage(string path, int size, NativeMethods.SIIGBF flags)
@@ -1391,11 +1489,11 @@ namespace SpotSearch
 
             sp.Children.Add(SectionTitle("General"));
             var hk = new WrapPanel { MaxWidth = 440, HorizontalAlignment = HorizontalAlignment.Right };
-            _hotkeyChoices = Choices(hk, HotkeyManager.ModeLabels, i => { _hotkeyIdx = i; PaintChoices(_hotkeyChoices, i); });
+            _hotkeyChoices = Choices(hk, HotkeyManager.ModeLabels, i => { _hotkeyIdx = i; PaintChoices(_hotkeyChoices, i); AutoSave(); });
             var web = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
             var engineNames = new string[WebEngines.GetLength(0)];
             for (int i = 0; i < engineNames.Length; i++) engineNames[i] = WebEngines[i, 0];
-            _webChoices = Choices(web, engineNames, i => { _webIdx = i; PaintChoices(_webChoices, i); });
+            _webChoices = Choices(web, engineNames, i => { _webIdx = i; PaintChoices(_webChoices, i); AutoSave(); });
             _chkStartup = Toggle("Start with Windows", "So the shortcut always works");
             if (Program.IsPortable)
             {
@@ -1407,13 +1505,41 @@ namespace SpotSearch
                 Row(LabeledRow("Web search", "Used by the last result in the list", web)),
                 Row(_chkStartup)));
 
-            var save = Btn("Primary", "Save changes");
-            save.HorizontalAlignment = HorizontalAlignment.Right;
-            save.Padding = new Thickness(22, 8, 22, 8);
-            save.Margin = new Thickness(0, 20, 0, 0);
-            save.Click += (s, e) => SaveSettings();
-            sp.Children.Add(save);
+            // Every change is saved the moment it is made.
+            foreach (var cb in new[] { _chkAllDrives, _chkRemovable, _chkPhone, _chkHidden, _chkContent, _chkOldOffice, _chkOcr, _chkStartup })
+            {
+                cb.Checked += (s, e) => AutoSave();
+                cb.Unchecked += (s, e) => AutoSave();
+            }
+            _maxSizeBox.LostKeyboardFocus += (s, e) => AutoSave();
+            _maxSizeBox.KeyDown += (s, e) => { if (e.Key == Key.Enter) { AutoSave(); e.Handled = true; } };
+
+            sp.Children.Add(SectionTitle("About"));
+            string ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
+            var openLog = Btn("Subtle", "Open log file");
+            openLog.Click += (s, e) =>
+            {
+                try { if (File.Exists(Log.FilePath)) Process.Start(new ProcessStartInfo(Log.FilePath) { UseShellExecute = true }); else _statusText.Text = "No log entries yet."; }
+                catch { }
+            };
+            var site = Btn("Subtle", "Project page");
+            site.Margin = new Thickness(8, 0, 0, 0);
+            site.Click += (s, e) => { try { Process.Start(new ProcessStartInfo(ProjectUrl) { UseShellExecute = true }); Hide(); } catch { } };
+            var aboutButtons = new StackPanel { Orientation = Orientation.Horizontal };
+            aboutButtons.Children.Add(openLog);
+            aboutButtons.Children.Add(site);
+            sp.Children.Add(Card(Row(LabeledRow("SpotSearch " + ver,
+                "Free and open source (MIT). Everything stays on this PC. Changes on this page are saved automatically.", aboutButtons))));
             return Page(sp);
+        }
+
+        private const string ProjectUrl = "https://github.com/nuggetscope-labs/spotsearch";
+        private bool _loadingSettings;
+
+        private void AutoSave()
+        {
+            if (_loadingSettings || _currentTab != 2) return;
+            SaveSettings();
         }
 
         private string PickFolder(string description)
@@ -1463,6 +1589,14 @@ namespace SpotSearch
         }
 
         private void RefreshSettingsUi()
+        {
+            bool wasLoading = _loadingSettings;
+            _loadingSettings = true;
+            try { FillSettingsUi(); }
+            finally { _loadingSettings = wasLoading; }
+        }
+
+        private void FillSettingsUi()
         {
             _placesPanel.Children.Clear();
             var rows = new List<UIElement>();
@@ -1583,7 +1717,7 @@ namespace SpotSearch
             }
             if (needReindex) _index.Reindex(_config);
             RefreshSettingsUi();
-            _statusText.Text = needReindex ? "Settings saved. Refreshing the index in the background…" : "Settings saved.";
+            _statusText.Text = needReindex ? "Saved. Refreshing the index in the background…" : "Saved.";
         }
 
         // ================================================================== kind helpers
