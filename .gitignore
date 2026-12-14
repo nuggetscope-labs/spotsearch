@@ -1,0 +1,5 @@
+# Build output and downloaded libraries
+build/
+dist/
+lib/
+*.zip
